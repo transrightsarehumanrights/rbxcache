@@ -900,9 +900,7 @@ pub fn matches(e: &Entry, needle_lower: &str) -> bool {
 /// Matches the ordinary entry fields and, when available, its content hash.
 pub fn matches_with_store(store: Option<&Store>, e: &Entry, needle_lower: &str) -> bool {
     matches(e, needle_lower)
-        || store.is_some_and(|store| {
-            crate::texture::hash_of(store, e).is_some_and(|hash| hash.to_lowercase().contains(needle_lower))
-        })
+        || store.is_some_and(|store| crate::texture::hash_of(store, e).is_some_and(|hash| hash.to_lowercase().contains(needle_lower)))
 }
 
 pub fn export_name(e: &Entry, raw: bool) -> String {
