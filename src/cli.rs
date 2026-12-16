@@ -94,7 +94,7 @@ pub enum Cmd {
         /// Only this category number (10 = assets, 11 = redirects)
         #[arg(long)]
         category: Option<i64>,
-        /// Only entries whose id, type or URL contains this text
+        /// Only entries whose cache key, type, URL or content hash contains this text
         #[arg(long)]
         search: Option<String>,
         /// Only entries at least this many bytes
@@ -309,7 +309,7 @@ pub fn run(dir: &Path, idmap_path: &Path, cmd: Cmd) -> Result<()> {
                     && kind.as_deref().is_none_or(|k| e.kind == k)
                     && category.is_none_or(|c| e.category == c)
                     && e.size >= min_size
-                    && search.as_deref().is_none_or(|s| matches(e, s))
+                    && search.as_deref().is_none_or(|s| matches_with_store(Some(&store), e, s))
             });
             match sort {
                 Sort::Size => entries.sort_by_key(|e| Reverse(e.size)),
@@ -318,7 +318,7 @@ pub fn run(dir: &Path, idmap_path: &Path, cmd: Cmd) -> Result<()> {
                 Sort::Id => entries.sort_by_key(|e| e.id),
             }
             let shown = if limit == 0 { entries.len() } else { limit.min(entries.len()) };
-            println!("{:<32}  {:<12} {:>10} {:>7}  LAST USED", "ID", "TYPE", "SIZE", "HITS");
+            println!("{:<32}  {:<12} {:>10} {:>7}  LAST USED", "CACHE KEY", "TYPE", "SIZE", "HITS");
             for e in &entries[..shown] {
                 println!("{:<32}  {:<12} {:>10} {:>7}  {}", e.id_hex, e.kind, human_size(e.size), e.hits, format_time_ms(e.atime));
             }
@@ -897,6 +897,14 @@ pub fn matches(e: &Entry, needle_lower: &str) -> bool {
     e.id_hex.contains(needle_lower) || e.kind.contains(needle_lower) || e.url.to_lowercase().contains(needle_lower)
 }
 
+/// Matches the ordinary entry fields and, when available, its content hash.
+pub fn matches_with_store(store: Option<&Store>, e: &Entry, needle_lower: &str) -> bool {
+    matches(e, needle_lower)
+        || store.is_some_and(|store| {
+            crate::texture::hash_of(store, e).is_some_and(|hash| hash.to_lowercase().contains(needle_lower))
+        })
+}
+
 pub fn export_name(e: &Entry, raw: bool) -> String {
     format!("{}.{}", e.id_hex, if raw { "rbxh" } else { format::extension(e.kind) })
 }
@@ -905,7 +913,7 @@ pub fn export_name(e: &Entry, raw: bool) -> String {
 pub fn describe(store: &Store, e: &Entry, raw: &[u8], header: Option<&format::Header>) -> Vec<(&'static str, String)> {
     let body = &raw[header.map_or(0, |h| h.body_offset)..];
     let mut out = vec![
-        ("ID", e.id_hex.clone()),
+        ("Cache Key", e.id_hex.clone()),
         ("Type", e.kind.to_string()),
         ("Category", format!("{} ({})", e.category, category_name(e.category))),
         ("Stored size", format!("{} ({} bytes)", human_size(raw.len() as u64), raw.len())),

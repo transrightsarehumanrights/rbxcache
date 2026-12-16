@@ -75,7 +75,7 @@ use crate::account::{self, Accounts};
 use crate::anim::Animation;
 use crate::audio::{self, Audio};
 use crate::changelog::{self, Version};
-use crate::cli::{describe, export_name, matches};
+use crate::cli::{describe, export_name, matches_with_store};
 use crate::config::{self, IdMap};
 use crate::format::{self, human_size};
 use crate::i18n::t as tr;
@@ -260,7 +260,7 @@ enum SortKey {
     Size,
     Hits,
     Used,
-    Id,
+    CacheKey,
 }
 
 const COLUMNS: [(&str, SortKey); 6] = [
@@ -269,7 +269,7 @@ const COLUMNS: [(&str, SortKey); 6] = [
     ("Size", SortKey::Size),
     ("Hits", SortKey::Hits),
     ("Last used", SortKey::Used),
-    ("ID", SortKey::Id),
+    ("Cache Key", SortKey::CacheKey),
 ];
 
 enum LoadMsg {
@@ -340,7 +340,7 @@ enum Action {
     RemoveConfig(usize),
     RemoveAllConfigs,
     Tag,
-    CopyId,
+    CopyCacheKey,
     /// Copies the focused cache entry's file path.
     CopyPath,
     /// Focuses a cache entry again, from the recently-viewed list.
@@ -1873,6 +1873,7 @@ impl App {
     /// Applies the filters and the sort order.
     fn rebuild_view(&mut self) {
         let needle = self.search.trim().to_lowercase();
+        let search_store = (!needle.is_empty()).then(|| Store::open(&self.dir, false).ok()).flatten();
         let redirects = self.show_redirects || self.kind_filter == Some("redirect") || self.category_filter == Some(11);
         let entries = &self.entries;
         // Position of each arrival, which doubles as the Live tab's membership test.
@@ -1888,7 +1889,7 @@ impl App {
                     && self.tab.holds(e.kind)
                     && self.kind_filter.is_none_or(|k| e.kind == k)
                     && self.category_filter.is_none_or(|c| e.category == c)
-                    && (needle.is_empty() || matches(e, &needle))
+                    && (needle.is_empty() || matches_with_store(search_store.as_ref(), e, &needle))
             })
             .collect();
         let key = self.sort;
@@ -1901,7 +1902,7 @@ impl App {
                 SortKey::Size => a.size.cmp(&b.size),
                 SortKey::Hits => a.hits.cmp(&b.hits),
                 SortKey::Used => a.atime.cmp(&b.atime),
-                SortKey::Id => a.id.cmp(&b.id),
+                SortKey::CacheKey => a.id.cmp(&b.id),
             }
         });
         if !self.ascending {
@@ -1917,7 +1918,7 @@ impl App {
             self.ascending = !self.ascending;
         } else {
             self.sort = key;
-            self.ascending = matches!(key, SortKey::Kind | SortKey::Category | SortKey::Id);
+            self.ascending = matches!(key, SortKey::Kind | SortKey::Category | SortKey::CacheKey);
         }
         self.rebuild_view();
     }
@@ -2068,10 +2069,10 @@ impl App {
                 std::fs::create_dir_all(&dir)?;
                 open::that(dir).map(|()| String::new()).map_err(Into::into)
             }),
-            Action::CopyId => match self.focused() {
+            Action::CopyCacheKey => match self.focused() {
                 Some(e) => {
                     ctx.copy_text(e.id_hex.clone());
-                    Ok(tr("ID copied").into())
+                    Ok(tr("Cache Key copied").into())
                 }
                 None => Ok(String::new()),
             },
@@ -3448,7 +3449,7 @@ impl App {
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .id(search_id)
-                    .hint_text(tr("Search id, type or URL   (Ctrl+F)"))
+                    .hint_text(tr("Search cache key, type, URL or content hash   (Ctrl+F)"))
                     .desired_width(300.0)
                     .margin(Margin::symmetric(10, 7)),
             );
@@ -3571,8 +3572,8 @@ impl App {
                 if ui.add(secondary_button("Open")).on_hover_text(tr("Open a copy in the default program")).clicked() {
                     actions.push(Action::OpenExternally);
                 }
-                if ui.add(secondary_button("Copy ID")).on_hover_text(tr("Copy this entry's cache hash")).clicked() {
-                    actions.push(Action::CopyId);
+                if ui.add(secondary_button("Copy Cache Key")).on_hover_text(tr("Copy this entry's cache key")).clicked() {
+                    actions.push(Action::CopyCacheKey);
                 }
                 if ui.add(secondary_button("Copy path")).on_hover_text(tr("Copy this entry's file path on disk")).clicked() {
                     actions.push(Action::CopyPath);
@@ -5421,7 +5422,6 @@ impl App {
             hint: &'static str,
         }
         let items = [
-            Item { key: "Client", value: "Rivals".to_string(), live: false, busy: false, action: None, hint: "" },
             Item {
                 key: "Roblox",
                 value: if self.roblox_running { "Running" } else { "Closed" }.to_string(),
@@ -5459,8 +5459,8 @@ impl App {
                 hint: if watching { "Following the cache live: click to stop" } else { "Not following the cache: click to watch it live" },
             },
         ];
-        // The four that can change drive the flash (Client never does); indices match self.bug.
-        let values: [String; 4] = std::array::from_fn(|i| items[i + 1].value.clone());
+        // Each of the four status segments can change; indices match self.bug.
+        let values: [String; 4] = std::array::from_fn(|i| items[i].value.clone());
         match &self.bug.shown {
             Some(shown) => {
                 for i in 0..4 {
@@ -5491,17 +5491,15 @@ impl App {
             let response = if item.hint.is_empty() { response } else { response.on_hover_text(tr(item.hint)) };
             let response = if item.action.is_some() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
             // Red for Roblox running (the one red the app has), blue for other live things, amber
-            // while applying, muted when off; the plain client value stays text.
+            // while applying, and muted when off.
             let colour = if item.busy {
                 theme::WARN
             } else if item.live {
-                if i == 1 {
+                if i == 0 {
                     theme::LIVE
                 } else {
                     theme::OK
                 }
-            } else if i == 0 {
-                theme::TEXT
             } else {
                 theme::MUTED
             };
@@ -5513,8 +5511,8 @@ impl App {
             let val_y = top + key.size().y + 4.0;
             painter.galley(egui::pos2(col.left(), val_y), value.clone(), colour);
             // A value that just changed gets a brief blue tick beneath it.
-            if i > 0 && flashing {
-                let since = (now - self.bug.changed[i - 1]) as f32;
+            if flashing {
+                let since = (now - self.bug.changed[i]) as f32;
                 if since < 0.6 {
                     let tick = Rect::from_min_size(egui::pos2(col.left(), val_y + value.size().y + 3.0), Vec2::new(value.size().x, 2.0));
                     painter.rect_filled(tick, CornerRadius::ZERO, alpha(theme::OK, 1.0 - since / 0.6));
@@ -8462,7 +8460,7 @@ fn entry_items(ui: &mut egui::Ui, actions: &mut Vec<Action>, one: bool, any: boo
     if one && !swappable {
         ui.label(egui::RichText::new(tr("3D models are not swapped")).small().color(theme::MUTED));
     }
-    item(ui, actions, one, "Copy ID", "", Action::CopyId);
+    item(ui, actions, one, tr("Copy Cache Key"), "", Action::CopyCacheKey);
     ui.separator();
     let delete =
         egui::Button::new(egui::RichText::new(tr("Delete")).color(theme::DANGER)).shortcut_text(egui::RichText::new(tr("Del")).color(theme::MUTED));
